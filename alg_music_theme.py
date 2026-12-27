@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -127,17 +128,65 @@ def sync_apps_to_caelestia() -> bool:
     return True
 
 
-def extract_cover_palette(art_url: str) -> List[Tuple[int, int, int]]:
-    """Download/read album art and extract 2 vibrant dominant RGB colors."""
+def fetch_musicbrainz_cover_url(title: str, artist: str) -> str:
+    """Query MusicBrainz recording/release API and return Cover Art Archive front URL."""
+    if not title:
+        return ""
+    headers = {"User-Agent": "AcerAlgControlCenter/1.0 (https://github.com/singhalsparsh/acer-alg-al15g-53)"}
+    q = f'recording:"{title}"'
+    if artist:
+        q += f' AND artist:"{artist}"'
+    url = f"https://musicbrainz.org/ws/2/recording/?query={urllib.parse.quote(q)}&fmt=json&limit=5"
     try:
-        if art_url.startswith("file://"):
-            raw = Path(art_url[7:]).read_bytes()
-        elif art_url.startswith("http"):
-            req = urllib.request.Request(art_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=3) as resp:
-                raw = resp.read()
-        else:
-            return []
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for rec in data.get("recordings", []):
+            for rel in rec.get("releases", []):
+                mbid = rel.get("id")
+                if not mbid:
+                    continue
+                caa_url = f"https://coverartarchive.org/release/{mbid}/front-250"
+                try:
+                    head_req = urllib.request.Request(caa_url, headers=headers, method="HEAD")
+                    with urllib.request.urlopen(head_req, timeout=6) as hresp:
+                        if hresp.status in (200, 307):
+                            return caa_url
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return ""
+
+
+def extract_cover_palette(art_url: str, title: str = "", artist: str = "") -> List[Tuple[int, int, int]]:
+    """Fetch cover via MusicBrainz + Cover Art Archive (fallback: MPRIS artUrl) and extract 2 vibrant colors."""
+    headers = {"User-Agent": "AcerAlgControlCenter/1.0 (https://github.com/singhalsparsh/acer-alg-al15g-53)"}
+    candidates: List[str] = []
+    if title:
+        mb_url = fetch_musicbrainz_cover_url(title, artist)
+        if mb_url:
+            candidates.append(mb_url)
+    if art_url:
+        candidates.append(art_url)
+
+    raw = b""
+    for u in candidates:
+        try:
+            if u.startswith("file://"):
+                raw = Path(u[7:]).read_bytes()
+            elif u.startswith("http"):
+                req = urllib.request.Request(u, headers=headers)
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    raw = resp.read()
+            if raw:
+                break
+        except Exception:
+            raw = b""
+    if not raw:
+        return []
+
+    try:
 
         img = Image.open(io.BytesIO(raw)).convert("RGB").resize((48, 48))
         quant = img.quantize(colors=8, method=Image.Quantize.MEDIANCUT).convert("RGB")
@@ -150,19 +199,29 @@ def extract_cover_palette(art_url: str) -> List[Tuple[int, int, int]]:
                 continue
             seen.add((r, g, b))
             h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
-            # Prefer saturated, bright colors (avoid muddy blacks/whites)
-            if v < 0.18 or s < 0.15:
+            if v < 0.15 or s < 0.18:
                 continue
-            score = s * 2.0 + v
-            scored.append((score, (r, g, b)))
+            # Boost saturation & brightness so LEDs show vivid, accurate cover colors
+            vr, vg, vb = [round(c * 255) for c in colorsys.hsv_to_rgb(h, min(1.0, max(0.85, s * 1.25)), 1.0)]
+            score = s * 2.5 + v
+            scored.append((score, (vr, vg, vb)))
 
         scored.sort(key=lambda x: x[0], reverse=True)
         if not scored:
             return [(0, 200, 255), (168, 85, 247)]
-        top = [c for _s, c in scored[:3]]
-        if len(top) == 1:
-            top.append(top[0])
-        return top
+        c1 = scored[0][1]
+        h1, _, _ = colorsys.rgb_to_hsv(c1[0] / 255.0, c1[1] / 255.0, c1[2] / 255.0)
+        # Pick a secondary color that is visibly distinct for wave animations
+        c2 = None
+        for _s, cand in scored[1:]:
+            h2, _, _ = colorsys.rgb_to_hsv(cand[0] / 255.0, cand[1] / 255.0, cand[2] / 255.0)
+            dh = min(abs(h1 - h2), 1.0 - abs(h1 - h2))
+            if dh > 0.12:
+                c2 = cand
+                break
+        if c2 is None:
+            c2 = tuple(round(c * 255) for c in colorsys.hsv_to_rgb((h1 + 0.14) % 1.0, 1.0, 0.45))
+        return [c1, c2]
     except Exception:
         return []
 
@@ -219,12 +278,13 @@ class MusicReactiveEngine:
                         self.title = title
                         self.artist = artist
                         self.art_url = art_url
-                    if art_url and art_url != last_url:
-                        pal = extract_cover_palette(art_url)
+                    track_key = f"{title}|{artist}|{art_url}"
+                    if track_key and track_key != last_url:
+                        pal = extract_cover_palette(art_url, title=title, artist=artist)
                         if pal:
                             with self._lock:
                                 self.palette = pal
-                        last_url = art_url
+                        last_url = track_key
                 else:
                     with self._lock:
                         self.playing = False

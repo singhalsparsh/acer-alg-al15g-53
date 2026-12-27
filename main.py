@@ -1111,37 +1111,13 @@ class AcerAlgWindow(Adw.ApplicationWindow):
                 self.music_row.set_subtitle("Paused / Idle — play music to activate Cover Art &amp; Audio-Reactive modes")
 
         if mode.startswith("music_"):
-            if not playing:
-                # Fall back smoothly to current wallpaper theme when music is paused
-                r, g, b = hex_to_rgb(self._theme["primary"])
-                self.backend.set_kbd_color(r, g, b)
-                self._update_kbd_preview(r, g, b)
-                return
-
-            c1 = pal[0]
-            c2 = pal[1] if len(pal) > 1 else c1
-            step = 0.015 * self._fx_speed
-            self._fx_phase = (self._fx_phase + step) % (2 * math.pi)
-
-            if mode == "music_cover":
-                r, g, b = c1
-            elif mode == "music_wave":
-                mix = 0.5 + 0.5 * math.sin(self._fx_phase)
-                r = round(c1[0] * (1 - mix) + c2[0] * mix)
-                g = round(c1[1] * (1 - mix) + c2[1] * mix)
-                b = round(c1[2] * (1 - mix) + c2[2] * mix)
-            elif mode == "music_beat":
-                energy = max(0.18, min(1.0, bass * 1.35))
-                r = round(c1[0] * energy)
-                g = round(c1[1] * energy)
-                b = round(c1[2] * energy)
-            else:  # music_spectrum
-                hue = (0.65 - bass * 0.45 + mid * 0.2 + high * 0.15) % 1.0
-                val = max(0.25, min(1.0, 0.3 + (bass + mid + high) * 0.45))
-                r, g, b = [round(c * 255) for c in colorsys.hsv_to_rgb(hue, 0.95, val)]
-
-            self.backend.set_kbd_color(r, g, b)
-            self._update_kbd_preview(r, g, b)
+            # alg_daemon.py drives the hardware on a 6s / smooth interval; mirror live sysfs color in GUI
+            try:
+                parts = (self.backend.sysfs / "kbd_color").read_text().strip().split()
+                if len(parts) == 3:
+                    self._update_kbd_preview(int(parts[0]), int(parts[1]), int(parts[2]))
+            except Exception:
+                pass
             return
 
         if not mode.startswith("sw_") or mode == "sw_hypr":
