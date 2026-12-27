@@ -42,9 +42,9 @@ sudo udevadm trigger /sys/bus/platform/devices/CLV0001:00 || true
 
 echo "==> Installing application files to $APP_DIR..."
 sudo mkdir -p "$APP_DIR"
-sudo cp "$REPO_DIR/main.py" "$REPO_DIR/alg_backend.py" "$REPO_DIR/alg_daemon.py" "$APP_DIR/"
+sudo cp "$REPO_DIR/main.py" "$REPO_DIR/alg_backend.py" "$REPO_DIR/alg_daemon.py" "$REPO_DIR/alg_music_theme.py" "$APP_DIR/"
 sudo chmod 0755 "$APP_DIR/main.py" "$APP_DIR/alg_daemon.py"
-sudo chmod 0644 "$APP_DIR/alg_backend.py"
+sudo chmod 0644 "$APP_DIR/alg_backend.py" "$APP_DIR/alg_music_theme.py"
 
 echo "==> Installing desktop entry & systemd user daemon..."
 mkdir -p "$HOME/.local/share/applications" "$HOME/.config/systemd/user"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import colorsys
+import json
 import math
 import re
 import sys
@@ -17,10 +18,12 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from alg_backend import AcerAlgBackend, AppConfig, Telemetry  # noqa: E402
+from alg_music_theme import MusicReactiveEngine, sync_apps_to_caelestia  # noqa: E402
 
 APP_ID = "dev.sparsh.AcerAlgControl"
 HYPR_COLORS_PATH = Path.home() / ".config" / "hypr" / "colors.conf"
 NOCTALIA_CSS_PATH = Path.home() / ".config" / "gtk-4.0" / "noctalia.css"
+CAELESTIA_SCHEME_PATH = Path.home() / ".local" / "state" / "caelestia" / "scheme.json"
 
 RGB_PRESETS: List[Tuple[str, Tuple[int, int, int]]] = [
     ("Nitro Red", (255, 28, 52)),
@@ -96,6 +99,24 @@ def parse_hypr_theme() -> Dict[str, str]:
         except Exception:
             pass
 
+    if CAELESTIA_SCHEME_PATH.exists():
+        try:
+            data = json.loads(CAELESTIA_SCHEME_PATH.read_text())
+            cols = data.get("colours", {})
+            for dst, src in [
+                ("bg", "surface"),
+                ("card", "surfaceContainer"),
+                ("fg", "onSurface"),
+                ("primary", "primary"),
+                ("on_primary", "onPrimary"),
+                ("secondary", "secondary"),
+                ("border", "outlineVariant"),
+            ]:
+                if src in cols and len(cols[src]) == 6:
+                    theme[dst] = f"#{cols[src]}"
+        except Exception:
+            pass
+
     return theme
 
 
@@ -114,12 +135,15 @@ class AcerAlgWindow(Adw.ApplicationWindow):
 
         self.backend = AcerAlgBackend()
         self.config = AppConfig.load()
+        self.music = MusicReactiveEngine()
+        self.music.start()
         self._fx_phase = 0.0
         self._fx_speed = 5
         self._secondary_color: Tuple[int, int, int] = (168, 85, 247)
         self._syncing_ui = False
         self._last_telemetry = Telemetry()
         self._theme = parse_hypr_theme()
+        sync_apps_to_caelestia()
 
         self._theme_provider = Gtk.CssProvider()
         self._kbd_provider = Gtk.CssProvider()
@@ -235,7 +259,7 @@ class AcerAlgWindow(Adw.ApplicationWindow):
 
     def _setup_theme_watchers(self) -> None:
         self._monitors: List[Gio.FileMonitor] = []
-        for path in (HYPR_COLORS_PATH, NOCTALIA_CSS_PATH):
+        for path in (HYPR_COLORS_PATH, NOCTALIA_CSS_PATH, CAELESTIA_SCHEME_PATH):
             if path.exists():
                 gfile = Gio.File.new_for_path(str(path))
                 mon = gfile.monitor_file(Gio.FileMonitorFlags.NONE, None)
@@ -245,8 +269,9 @@ class AcerAlgWindow(Adw.ApplicationWindow):
     def _on_theme_file_changed(self, _mon: Gio.FileMonitor, _f1: Gio.File, _f2: Optional[Gio.File], event: Gio.FileMonitorEvent) -> None:
         if event in (Gio.FileMonitorEvent.CHANGED, Gio.FileMonitorEvent.CREATED, Gio.FileMonitorEvent.CHANGES_DONE_HINT):
             self._apply_hypr_theme_css()
+            sync_apps_to_caelestia()
             if hasattr(self, "theme_pill"):
-                self.theme_pill.set_text(f"Hyprland • {self._theme['primary'].upper()}")
+                self.theme_pill.set_text(f"Caelestia • {self._theme['primary'].upper()}")
             if hasattr(self, "curve_area"):
                 self.curve_area.queue_draw()
             if self.config.kbd_effect_mode == "sw_hypr":
@@ -689,7 +714,11 @@ class AcerAlgWindow(Adw.ApplicationWindow):
         fx_row = Adw.ComboRow(title="Active Effect")
         self._fx_options = [
             ("static", "Static Color"),
-            ("sw_hypr", "Hyprland Theme Sync (Auto-Match)"),
+            ("sw_hypr", "Theme Sync (Auto-Match Wallpaper)"),
+            ("music_cover", "Music: Cover Art Sync (Auto)"),
+            ("music_wave", "Music: Cover Art Wave"),
+            ("music_beat", "Music: Beat Pulse (Audio + Cover Art)"),
+            ("music_spectrum", "Music: Spectrum Wave (Audio)"),
             ("sw_rainbow", "Smooth Rainbow Cycle"),
             ("sw_breath", "Breathing Pulse"),
             ("sw_dual", "Dual-Color Fade"),
@@ -718,6 +747,12 @@ class AcerAlgWindow(Adw.ApplicationWindow):
         self.fx_speed_scale.connect("value-changed", lambda s: setattr(self, "_fx_speed", round(s.get_value())))
         speed_row.add_suffix(self.fx_speed_scale)
         fx_group.add(speed_row)
+
+        self.music_row = Adw.ActionRow(
+            title="Now Playing (Spotify / MPRIS)",
+            subtitle="Idle — play music to activate Cover Art &amp; Audio-Reactive modes"
+        )
+        fx_group.add(self.music_row)
         box.append(fx_group)
 
         self._update_kbd_preview(r, g, b)
@@ -1067,6 +1102,48 @@ class AcerAlgWindow(Adw.ApplicationWindow):
 
     def _step_rgb_effect(self) -> None:
         mode = self.config.kbd_effect_mode
+        playing, title, artist, pal, bass, mid, high = self.music.snapshot()
+        if hasattr(self, "music_row"):
+            if playing and title:
+                c1 = pal[0]
+                self.music_row.set_subtitle(f"Playing: {title} — {artist} • Cover #{c1[0]:02X}{c1[1]:02X}{c1[2]:02X}")
+            else:
+                self.music_row.set_subtitle("Paused / Idle — play music to activate Cover Art &amp; Audio-Reactive modes")
+
+        if mode.startswith("music_"):
+            if not playing:
+                # Fall back smoothly to current wallpaper theme when music is paused
+                r, g, b = hex_to_rgb(self._theme["primary"])
+                self.backend.set_kbd_color(r, g, b)
+                self._update_kbd_preview(r, g, b)
+                return
+
+            c1 = pal[0]
+            c2 = pal[1] if len(pal) > 1 else c1
+            step = 0.015 * self._fx_speed
+            self._fx_phase = (self._fx_phase + step) % (2 * math.pi)
+
+            if mode == "music_cover":
+                r, g, b = c1
+            elif mode == "music_wave":
+                mix = 0.5 + 0.5 * math.sin(self._fx_phase)
+                r = round(c1[0] * (1 - mix) + c2[0] * mix)
+                g = round(c1[1] * (1 - mix) + c2[1] * mix)
+                b = round(c1[2] * (1 - mix) + c2[2] * mix)
+            elif mode == "music_beat":
+                energy = max(0.18, min(1.0, bass * 1.35))
+                r = round(c1[0] * energy)
+                g = round(c1[1] * energy)
+                b = round(c1[2] * energy)
+            else:  # music_spectrum
+                hue = (0.65 - bass * 0.45 + mid * 0.2 + high * 0.15) % 1.0
+                val = max(0.25, min(1.0, 0.3 + (bass + mid + high) * 0.45))
+                r, g, b = [round(c * 255) for c in colorsys.hsv_to_rgb(hue, 0.95, val)]
+
+            self.backend.set_kbd_color(r, g, b)
+            self._update_kbd_preview(r, g, b)
+            return
+
         if not mode.startswith("sw_") or mode == "sw_hypr":
             return
 
