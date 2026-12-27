@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+*.ko
+*.ko.zst
+*.o
+*.mod
+*.mod.c
+*.order
+*.symvers
+.tmp_versions/
+.*.cmd
+.cache/
+*.dat
+*.dsl
