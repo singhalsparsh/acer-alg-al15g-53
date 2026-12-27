@@ -273,9 +273,9 @@ static ssize_t kbd_color_store(struct device *dev,
 
 	/*
 	 * DSDT SCMD 0x67 0xCA RGB path (Local7 = 0x0F):
-	 * Hardware expects B in byte 4 (Local1), G in byte 5 (Local2), R in byte 6 (Local3)
+	 * Hardware expects B in byte 4, R in byte 5, G in byte 6
 	 */
-	rgb_arg = ((u32)b << 16) | ((u32)g << 8) | (u32)r;
+	rgb_arg = ((u32)b << 16) | ((u32)r << 8) | (u32)g;
 	ret = dchu_eval(g_alg, CMD_SET_KBD_LED, 0xF0000000U | rgb_arg, NULL);
 	if (ret)
 		return ret;
@@ -284,10 +284,10 @@ static ssize_t kbd_color_store(struct device *dev,
 	dchu_eval(g_alg, CMD_SET_KBD_LED, 0xF3000000U | rgb_arg, NULL);
 	dchu_eval(g_alg, CMD_SET_KBD_LED, 0xF6000000U | rgb_arg, NULL);
 
-	/* Also send legacy C4 single/3-channel RGB path (Local7 = 1->G, 2->R, 3->B) */
-	dchu_eval(g_alg, CMD_SET_KBD_LED, 0x10000000U | ((u32)g << 16), NULL);
-	dchu_eval(g_alg, CMD_SET_KBD_LED, 0x20000000U | ((u32)r << 16), NULL);
-	dchu_eval(g_alg, CMD_SET_KBD_LED, 0x30000000U | ((u32)b << 16), NULL);
+	/* Legacy C4 single/3-channel RGB path: 0x10->B, 0x20->G, 0x30->R */
+	dchu_eval(g_alg, CMD_SET_KBD_LED, 0x10000000U | ((u32)b << 16), NULL);
+	dchu_eval(g_alg, CMD_SET_KBD_LED, 0x20000000U | ((u32)g << 16), NULL);
+	dchu_eval(g_alg, CMD_SET_KBD_LED, 0x30000000U | ((u32)r << 16), NULL);
 
 	g_alg->kbd_r = r;
 	g_alg->kbd_g = g;
